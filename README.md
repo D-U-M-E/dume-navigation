@@ -7,7 +7,8 @@ The spatial memory of D.U.M.E., a power wheelchair we're turning into a self-dri
 This part uses a 360-degree LiDAR to map its surroundings, estimate where it is and keep track of obstacles as they move around.
 It sends everything to the rest of the robot through ROS 2.
 
-![Demo: mapping a room in real time](media/demo.gif)
+<img width="808" height="576" alt="simulation" src="https://github.com/user-attachments/assets/81de80d4-1a38-40c1-be0b-a293dfa9ec90" />
+
 
 *The robot builds a map of its surroundings as it moves. Black represents obstacles, white represents free space and grey represents unexplored areas.*
 
@@ -21,7 +22,7 @@ It sends everything to the rest of the robot through ROS 2.
 - **Detects its USB port automatically** when a single USB serial device is connected
 
 ## The hardware
-
+/
 ![The RPLIDAR A1M8 setup](media/lidar.jpg)
 
 We're using an RPLIDAR A1M8 connected to a laptop through USB.
