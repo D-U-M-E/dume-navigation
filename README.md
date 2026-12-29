@@ -10,7 +10,7 @@ It sends everything to the rest of the robot through ROS 2.
 <img width="808" height="576" alt="simulation" src="https://github.com/user-attachments/assets/81de80d4-1a38-40c1-be0b-a293dfa9ec90" />
 
 
-*The robot builds a map of its surroundings as it moves. Black represents obstacles, white represents free space and grey represents unexplored areas.*
+*The robot builds a map of its surroundings as it moves. Black represents obstacles, white represents free space and grey represents unexplored areas. Simulation for now.*
 
 ## What it does
 
@@ -23,7 +23,9 @@ It sends everything to the rest of the robot through ROS 2.
 
 ## The hardware
 /
-![The RPLIDAR A1M8 setup](media/lidar.jpg)
+<img width="2160" height="2880" alt="setup1" src="https://github.com/user-attachments/assets/88cb2647-6939-4614-8337-c877afb600cc" />
+<img width="2880" height="2160" alt="setup2" src="https://github.com/user-attachments/assets/0036ab6f-7bee-4d48-9153-06245333bceb" />
+
 
 We're using an RPLIDAR A1M8 connected to a laptop through USB.
 
@@ -62,9 +64,8 @@ For example, if a chair stays in the same place for long enough, SLAM Toolbox ca
 
 To address this, we developed a Python map fusion node using NumPy, ROS 2 and TF2.
 
-![Original SLAM map compared with the corrected map](media/comparison.png)
+<img width="1486" height="1058" alt="mapped_room" src="https://github.com/user-attachments/assets/e5b81316-233c-42c0-a48e-8645a40841d8" />
 
-*Left: the original map retaining an obstacle that has been removed. Right: the corrected map after confirming that the space is empty.*
 
 The algorithm:
 
