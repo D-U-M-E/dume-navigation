@@ -1,3 +1,14 @@
+#!/usr/bin/env bash
+# Starts only the map fusion, next to a LiDAR, SLAM and costmap that are already running.
+source /opt/ros/lyrical/setup.bash || exit 1
+set -eo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+NODE=$(timeout 10s ros2 lifecycle nodes 2>/dev/null | awk '$1=="/costmap" || $1=="/costmap/costmap" {print $1; exit}' || true)
+if [[ -z "$NODE" ]]; then
+    echo "The Nav2 costmap isn't running. start_everything.sh starts all of it." >&2
+    exit 1
+fi
+STATE=$(timeout 10s ros2 lifecycle get "$NODE")
 if [[ "$STATE" == unconfigured* ]]; then
     timeout 20s ros2 lifecycle set "$NODE" configure
     STATE=$(timeout 10s ros2 lifecycle get "$NODE")
@@ -33,5 +44,5 @@ if [[ -z "$TOPIC" ]]; then
 fi
 
 echo "Fusing /map + $TOPIC + /scan -> /corrected_map"
-python3 "$HERE/map_fusion.py" --ros-args -p "costmap_topic:=$TOPIC" "$@"
+python3 "$HERE/map_fusion_v3.py" --ros-args -p "costmap_topic:=$TOPIC" "$@"
 

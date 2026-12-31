@@ -23,6 +23,8 @@
         data_type: "LaserScan"
         marking: true
         clearing: true
-        inf_is_valid: true
+        # The LiDAR also says "nothing there" for glass, black things and a covered lens.
+        # With true, that erased real obstacles.
+        inf_is_valid: false
         obstacle_max_range: 5.0
         raytrace_max_range: 6.0

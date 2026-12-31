@@ -152,6 +152,7 @@ class GhostMemory:
         self.grid = None
         self.frame = None
         self.alignment = None
+        self.slip = (0.0, 0.0)  # how far the memory sits from the grid, in cells
         self.last_scan = -float('inf')
 
     def reset_arrays(self, shape):
@@ -179,14 +180,18 @@ class GhostMemory:
         if reset:
             self.reset_arrays(slam.data.shape)
             self.alignment = odom_from_map
+            self.slip = (0.0, 0.0)
         elif old != new_meta:
             old_shape, old_res, old_origin = old
             x, y = slam.origin.inverse(old_origin.x, old_origin.y)
-            dc, dr = round(x/slam.resolution), round(y/slam.resolution)
+            # SLAM Toolbox moves its origin by a fraction of a millimetre up to a
+            # few millimetres every update. Use the nearest cell and remember the
+            # rest, so many small moves still add up to the right cell.
+            fx, fy = x/slam.resolution + self.slip[0], y/slam.resolution + self.slip[1]
+            dc, dr = round(fx), round(fy)
             same_grid = (math.isclose(old_res, slam.resolution, rel_tol=1e-6)
-                         and abs(math.remainder(old_origin.yaw-slam.origin.yaw, 2*math.pi)) < 1e-6
-                         and abs(x/slam.resolution-dc) < 1e-3
-                         and abs(y/slam.resolution-dr) < 1e-3)
+                         and abs(math.remainder(old_origin.yaw-slam.origin.yaw, 2*math.pi)) < 1e-6)
+            self.slip = (fx-dc, fy-dr) if same_grid else (0.0, 0.0)
             previous = (self.cleared, self.first_free, self.last_free, self.votes)
             self.reset_arrays(slam.data.shape)
             if same_grid:
@@ -659,7 +664,11 @@ def main():
         def on_map(self, msg):
             try:
                 grid = Grid.from_msg(msg)
-                if self.map_msg is not None and msg.header.frame_id != self.map_msg.header.frame_id:
+                stamp = Time.from_msg(msg.header.stamp).nanoseconds
+                # an older stamp means SLAM restarted, so it's a different map
+                restarted = self.last_map_stamp is not None and 0 < stamp < self.last_map_stamp
+                if restarted or (self.map_msg is not None
+                                 and msg.header.frame_id != self.map_msg.header.frame_id):
                     self.pending.clear()
                     self.costs.clear()
                     self.memory = GhostMemory()
@@ -667,7 +676,6 @@ def main():
                     self.display = WallDisplay()
                     self.foreground = Foreground()
                     self.last_map_stamp = None
-                stamp = Time.from_msg(msg.header.stamp).nanoseconds
                 if stamp != self.last_map_stamp or stamp == 0:
                     self.revision += 1
                 self.last_map_stamp = stamp
@@ -690,6 +698,9 @@ def main():
             stamp = Time.from_msg(msg.header.stamp).nanoseconds
             if stamp <= 0 or stamp <= self.last_scan_stamp:
                 return  # never count a duplicate or unstamped scan as new evidence
+            if stamp > self.get_clock().now().nanoseconds + 200_000_000:
+                self.status('Ignoring a scan from the future. Check the clocks.')
+                return  # remembering this stamp would block every real scan after it
             self.last_scan_stamp = stamp
             self.pending.append((received, msg))
 

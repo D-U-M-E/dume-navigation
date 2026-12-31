@@ -1,4 +1,3 @@
-
 #!/bin/bash
 
 # Load ROS 2 and workspace

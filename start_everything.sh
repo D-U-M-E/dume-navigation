@@ -4,8 +4,13 @@
 # D.U.M.E. - LiDAR Mapping System V3
 # ==========================================
 
-source /opt/ros/lyrical/setup.bash || exit 1
-source "$HOME/ros2_ws/install/setup.bash" || exit 1
+for setup in /opt/ros/lyrical/setup.bash "$HOME/ros2_ws/install/setup.bash"; do
+    if [[ ! -f "$setup" ]]; then
+        echo "[ERROR] Missing $setup. Run: bash setup_lidar.sh" >&2
+        exit 1
+    fi
+    source "$setup" || exit 1
+done
 
 set -eo pipefail
 
@@ -157,6 +162,14 @@ else
     shopt -s nullglob
     ports=(/dev/ttyUSB*)
     shopt -u nullglob
+    # The A1's USB adapter always says 10c4:ea60, so never open an Arduino by accident
+    lidars=()
+    for p in "${ports[@]}"; do
+        id=$(udevadm info -q property -n "$p" 2>/dev/null \
+            | awk -F= '$1=="ID_VENDOR_ID"{v=$2} $1=="ID_MODEL_ID"{m=$2} END{print v":"m}')
+        if [[ "$id" == 10c4:ea60 ]]; then lidars+=("$p"); fi
+    done
+    ports=("${lidars[@]}")
 
     if [[ ${#ports[@]} -eq 0 ]]; then
         die "No LiDAR USB device detected."

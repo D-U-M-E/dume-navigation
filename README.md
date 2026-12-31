@@ -166,14 +166,10 @@ Place this repository in `~/Coding/DUME`, then run:
 ```bash
 cd ~/Coding/DUME
 
-cp slam_params.yaml ~/slam_params.yaml
-cp costmap_params.yaml ~/costmap_params.yaml
-
-bash install.sh
-chmod +x start_everything.sh
+bash setup_lidar.sh
 ```
 
-The installer runs the offline tests, installs the map fusion node and sets up the RViz configuration.
+It installs the ROS packages, builds the LiDAR and RF2O code for Lyrical, and checks everything. It asks for your password because it installs packages.
 
 ## Run it
 
@@ -268,16 +264,21 @@ python3 ~/Coding/DUME/map_fusion_v3.py --self-test
 | File | What it does |
 |---|---|
 | `start_everything.sh` | Starts and stops the entire mapping system |
-| `install.sh` | Installs the fusion node and RViz configuration |
+| `setup_lidar.sh` | Installs and builds everything once |
+| `start_with_imu.sh` | The same as `start_everything.sh`, but with the IMU. The map freezes when the LiDAR tilts |
+| `imu_node.py` | Straightens every scan with the gyroscope and works out where the LiDAR is |
+| `dume_imu/` | The program for the ESP32 with the MPU-6050 |
+| `slam_params_imu.yaml` | SLAM settings for the IMU version |
+| `stop_mapping.sh` | Closes every mapping program that's still running |
 | `map_fusion_v3.py` | Coordinate transformations, obstacle clearing, correction memory and wall stabilization |
-| `map_fusion_1s.py` | Installed copy used by the startup script |
+| `map_fusion_1s.py` | Older version. Nothing uses it anymore |
 | `slam_params.yaml` | SLAM Toolbox mapping configuration |
 | `costmap_params.yaml` | Nav2 obstacle detection and clearing configuration |
 | `lidar_stable.rviz` | Saved RViz visualization settings |
 
 ## Not done yet
 
-- The LiDAR only scans a single horizontal plane. Tilting it can cause distorted maps.
+- The LiDAR only scans a single horizontal plane. Without the IMU, tilting it distorts the map.
 - Position estimates can drift over time, especially during rapid movement or in areas with few recognizable features.
 - Map corrections are currently stored in memory and are lost when the fusion node restarts.
 - Large changes in SLAM alignment can invalidate previous corrections.
@@ -286,6 +287,16 @@ python3 ~/Coding/DUME/map_fusion_v3.py --self-test
 - Rooms still need to be identified and associated with locations on the map.
 - The corrected map needs further testing on the physical wheelchair.
 - The RF2O compatibility changes still need to be packaged for easier installation.
+
+## Before anything uses this to drive
+
+- `/localization_health` says if the position can be trusted. The other topics can look fine while it's lost.
+- `/corrected_map` is only for looking at. It hides things 5 to 15 cm from a wall, so never plan with it.
+- A big position error (25 cm, or 8 degrees) can erase real walls from `/corrected_map`. So can glass.
+- A chair closer than 25 cm to a wall can stay on the map after it's moved.
+- `robot_radius: 0.15` isn't the size of the wheelchair. Somebody has to measure it.
+
+Tests: `python3 -m pytest -q tests` needs only numpy and pytest.
 
 ## Safety
 
