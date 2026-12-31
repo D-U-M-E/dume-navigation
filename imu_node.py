@@ -85,6 +85,7 @@ class Attitude:
         self.yaw = 0.0
         self.same, self.same_gyro, self.previous = 0, 0, None
         self.fault, self.good = None, 0         # what's wrong with the sensor, if anything
+        self.gaps = 0                           # times it may have turned without the gyro noticing
         self.settle = 0.0                       # seconds left after a gap before "up" can be trusted
 
     def check(self, acc, gyro):
@@ -146,6 +147,8 @@ class Attitude:
         size = np.linalg.norm(acc)
         if not 0 < step < 0.5:              # just started, or it got plugged back in
             self.settle, step = 3.0 if gone else 0.0, 0.0
+        if gone and not 0 < step < 0.1:
+            self.gaps += 1
         self.settle = max(0.0, self.settle - step)
         self.up = unit(self.up - np.cross(gyro, self.up) * step)
         if abs(size - G) < 0.08 * G:        # only believe gravity when nothing else is pushing it
@@ -231,6 +234,7 @@ class Position:
         self.quality = 1.0
         self.usual = 0.7                # how well scans normally fit
         self.saw_nothing = False
+        self.yaw_unknown = False        # the gyro was gone for a bit, so it could face any way
         self.unsure = False             # the walls look the same if it slides along, like in a hallway
         self.yaw_error = 0.0            # rad/s the gyro and the LiDAR disagree
         self.bad_since = None
@@ -294,18 +298,24 @@ class Position:
         few = p[:, ::max(1, p.shape[1] // 200)]
         if frozen_for:
             self.lost = (t, frozen_for + (t - self.lost[0] + self.lost[1] if self.lost else 0.0))
+        if self.yaw_unknown and not self.lost:
+            self.lost = (t, gap)
         if self.lost and turned is not None:
-            if not self.find_again(t, few, guess):
+            found = self.find_every_way(t, few) if self.yaw_unknown else \
+                guess if self.find_again(t, few, guess) else None
+            if found is None:
                 self.yaw, self.vx, self.vy, self.quality = math.remainder(guess, 2 * math.pi), 0.0, 0.0, 0.0
                 return
+            guess = found
             x, y = self.x, self.y
         reach = 0.2
         tries = [0.0] if turned is not None else np.radians(np.arange(-14, 15, 2))
         _, yaw, x, y = max((lambda f, w: (f[0], w, f[1], f[2]))(
             self.search(self.turn(few, guess + d), x, y, reach, 0.05, 0.05), guess + d) for d in tries)
-        # then more and more precisely. A little turning too, because the gyro drifts slowly
-        for angle, near, small in ((0.8, 0.04, 0.02), (0.4, 0.015, 0.005)):
-            _, yaw, x, y = max((lambda f, w: (f[0] - 0.02 * abs(d) / 0.8, w, f[1], f[2]))(
+        # then more and more precisely. A little turning too, because the gyro drifts slowly. The last
+        # step has to be this small, or a slow drift stays too small to notice and still adds up
+        for angle, near, small in ((0.8, 0.04, 0.02), (0.4, 0.015, 0.005), (0.1, 0.005, 0.005)):
+            _, yaw, x, y = max((lambda f, w: (f[0], w, f[1], f[2]))(
                 self.search(self.turn(few, yaw + math.radians(d)), x, y, near, small), yaw + math.radians(d))
                 for d in (-angle, 0.0, angle))
         k = np.radians(np.arange(0, 360, 45))
@@ -320,6 +330,8 @@ class Position:
                 self.lost, self.bad_since = (t, 1.0), None
         else:
             self.bad_since = None
+            if turned is None and self.quality > 0.5:
+                self.lost = None
         if gap > 0 and turned is not None:
             self.yaw_error += 0.1 * ((yaw - guess) / gap - self.yaw_error)
         if turned is not None:
@@ -356,6 +368,34 @@ class Position:
         self.x, self.y, self.lost = self.x + dx[best], self.y + dy[best], None
         self.vx = self.vy = 0.0
         return True
+
+    def find_every_way(self, t, p):
+        """The same, but it could also have turned. Returns which way it faces, or None. In a plain
+        rectangle two ways look the same, so then it says it doesn't know."""
+        since, blind = self.lost
+        reach = min(1.0, 0.3 + 0.6 * (blind + t - since))
+        q = p[:, ::max(1, p.shape[1] // 70)]
+        ways = []
+        for yaw in np.radians(np.arange(0, 360, 3)):
+            f, x, y = self.search(self.turn(q, yaw), self.x, self.y, reach, 0.1)
+            ways.append((f, yaw, x, y))
+        ways.sort(key=lambda w: -w[0])
+        best = []
+        for _, yaw, x, y in ways:           # look closer at the best few that really differ
+            if all(abs(math.remainder(yaw - b, 2 * math.pi)) > 0.2 for _, b, *_ in best):
+                best.append(max((lambda f, w: (f[0], w, f[1], f[2]))(
+                    self.search(self.turn(p[:, ::2], yaw + d), x, y, 0.1, 0.05), yaw + d) for d in np.radians(np.arange(-3, 3.1, 0.75))))
+            if len(best) == 5:
+                break
+        best.sort(key=lambda w: -w[0])
+        if best[0][0] < max(0.45, 0.7 * self.usual) or best[0][0] - best[1][0] < 0.15 * self.usual:
+            return None
+        _, yaw, x, y = best[0]
+        self.x, self.y = float(x), float(y)
+        if not self.find_again(t, p, yaw):  # and only one spot in the room can fit
+            return None
+        self.yaw_unknown = False
+        return float(yaw)
 
     def remember(self, p):
         """Adds what it sees now to the walls. Old ones fade slowly, so moved things disappear."""
@@ -546,7 +586,7 @@ def main():
             self.last_scan = self.last_now = -1e9
             self.restarts = 0
             self.counts = {"used": 0, "refused": 0}
-            self.why = "starting"
+            self.gaps = 0
             self.health_pub = self.create_publisher(String, "/localization_health", 10)
             self.create_timer(0.2, self.tell_health)
             self.said = None
@@ -631,7 +671,6 @@ def main():
                     self.history.clear()
                 me = self.position
                 me.t, me.lost, me.quality, self.frozen_since = None, (now, 1.0), 0.0, None
-                me.last_turned = self.attitude.yaw
                 self.gate, self.restarts, self.last_scan = Gate(), self.restarts + 1, -1e9
                 self.say("The clock jumped back, so I'm finding my place again.", bad=True)
             return not back
@@ -671,6 +710,8 @@ def main():
             if before is not None and t <= before:
                 return
             old = (me.x, me.y, me.yaw)
+            if turned is not None and self.attitude.gaps != self.gaps:
+                self.gaps, me.yaw_unknown = self.attitude.gaps, me.saved is not None
             me.update(t, ranges, m.angle_min, m.angle_increment, turned, max(0.0, frozen))
             self.last_scan = t
             if turned is not None and me.quality > 0.6 and not me.lost and not me.unsure:
@@ -877,6 +918,32 @@ def self_test():
     for i in range(20):                     # a long hallway: it can't tell how far along it is
         hall.update(i * 0.13, seen(0, 0, 0, 50, 1), -math.pi, step, 0.0, 0.0)
     assert hall.unsure
+
+    # standing still with a gyro that drifts a little: it has to notice, or the map slowly turns
+    for drift in (0.05, 0.2, 0.5):
+        slow = Position()
+        for i in range(300):
+            slow.update(i * 0.13, seen(0.3, 0.2, 0.4), -math.pi, step, 0.4 + math.radians(drift) * 0.13 * i, 0.0)
+        assert abs(math.degrees(slow.yaw - 0.4)) < 1.0, (drift, math.degrees(slow.yaw))
+
+    # the gyro was gone while someone turned it
+    def odd(x, y, yaw):                     # a room with a cupboard, so every way looks different
+        d = seen(x, y, yaw)
+        a = np.remainder(angle + yaw, 2 * math.pi)
+        for low, high, far in (0.3, 0.8, 1.1), (1.9, 2.5, 0.9), (3.5, 3.7, 0.8):
+            d = np.where((a > low) & (a < high), np.minimum(d, far), d)
+        return d
+    for turned_by, room_, knows in (180, odd, True), (90, odd, True), (40, odd, True), (180, seen, False):
+        gone = Position()
+        for i in range(30):
+            gone.update(i * 0.13, room_(0, 0, 0), -math.pi, step, 0.0, 0.0)
+        gone.yaw_unknown = True
+        for i in range(10):
+            gone.update(6 + i * 0.13, room_(0, 0, math.radians(turned_by)), -math.pi, step, 0.0, 2.0 if i == 0 else 0.0)
+        if knows:
+            assert not gone.lost and abs(math.degrees(math.remainder(gone.yaw - math.radians(turned_by), 2 * math.pi))) < 2, turned_by
+        else:
+            assert gone.lost and gone.quality == 0
 
     out = straighten(np.where(angle > 0, np.inf, 1.0), -math.pi, step, np.tile([0, 0, 1.0], (n, 1)), np.zeros(n))
     assert np.isnan(out[n // 2 + 2:-2]).all() and np.isfinite(out[2:n // 2 - 2]).all()     # nothing back = don't know
