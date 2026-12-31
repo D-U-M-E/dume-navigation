@@ -226,6 +226,7 @@ class Position:
     def __init__(self):
         self.x = self.y = self.yaw = 0.0
         self.vx = self.vy = self.spin = 0.0
+        self.steady = np.zeros(2)
         self.t = None
         self.last_turned = 0.0
         self.walls = np.zeros((self.SIZE, self.SIZE), np.float32)      # 1 = wall, fading to 0 around it
@@ -242,6 +243,12 @@ class Position:
         self.lost = None                # (since when, how long it couldn't see) while it isn't sure
         k = np.arange(-4, 5)
         self.around = np.array(np.meshgrid(k, k)).reshape(2, -1)
+
+    def speed_for_scan(self):
+        """How fast it moves, for straightening a scan. Smooth, and zero when it's barely moving:
+        a wrong speed stretches the scan, which moves the position, which gives a worse speed. That
+        flipped back and forth forever and drew walls twice."""
+        return tuple(self.steady) if np.hypot(*self.steady) > 0.08 else (0.0, 0.0)
 
     def points(self, ranges, angle_min, step):
         r = np.asarray(ranges, float)
@@ -287,6 +294,7 @@ class Position:
             x, y = x + 0.8 * self.vx * gap, y + 0.8 * self.vy * gap
         if p.shape[1] < 40:             # covered, or nothing in reach: it can't know if it moved
             self.yaw, self.vx, self.vy, self.quality = math.remainder(guess, 2 * math.pi), 0.0, 0.0, 0.0
+            self.steady[:] = 0
             self.lost = self.lost or (t, gap)
             self.saw_nothing = True
             return
@@ -305,6 +313,7 @@ class Position:
                 guess if self.find_again(t, few, guess) else None
             if found is None:
                 self.yaw, self.vx, self.vy, self.quality = math.remainder(guess, 2 * math.pi), 0.0, 0.0, 0.0
+                self.steady[:] = 0
                 return
             guess = found
             x, y = self.x, self.y
@@ -338,6 +347,7 @@ class Position:
             yaw = guess + 0.3 * (yaw - guess)
         if gap > 0:
             self.vx, self.vy = (x - self.x) / gap, (y - self.y) / gap
+            self.steady += 0.35 * (np.array([self.vx, self.vy]) - self.steady)
             self.spin = math.remainder(yaw - self.yaw, 2 * math.pi) / gap
         if self.quality > 0.4:
             self.usual = 0.97 * self.usual + 0.03 * self.quality
@@ -367,6 +377,7 @@ class Position:
         self.jumps += 1
         self.x, self.y, self.lost = self.x + dx[best], self.y + dy[best], None
         self.vx = self.vy = 0.0
+        self.steady[:] = 0
         return True
 
     def find_every_way(self, t, p):
@@ -587,6 +598,7 @@ def main():
             self.restarts = 0
             self.counts = {"used": 0, "refused": 0}
             self.gaps = 0
+            self.last_start, self.between = -1e9, collections.deque(maxlen=21)
             self.health_pub = self.create_publisher(String, "/localization_health", 10)
             self.create_timer(0.2, self.tell_health)
             self.said = None
@@ -779,6 +791,12 @@ def main():
                 self.say("Level. Mapping.")
             # when each point was measured. The LiDAR spins the other way, so the last one came first
             length = m.scan_time if 0.02 < m.scan_time < 0.5 else 0.13
+            # one turn can't take longer than the time between two scans, whatever the driver says
+            if 0.02 < start - self.last_start < 0.5:
+                self.between.append(start - self.last_start)
+            self.last_start = start
+            if len(self.between) >= 5:
+                length = min(length, float(np.median(self.between)))
             when = start + length * np.arange(n - 1, -1, -1) / n
             ups = np.stack([np.interp(when, times, [x[1][k] for x in during]) for k in range(3)], axis=1)
             ups /= np.linalg.norm(ups, axis=1, keepdims=True)
@@ -787,7 +805,8 @@ def main():
             turns = np.interp(when, times, yaws) - first
             me = self.position
             c, s = math.cos(me.yaw), math.sin(me.yaw)
-            ahead, side = c * me.vx + s * me.vy, c * me.vy - s * me.vx
+            vx, vy = me.speed_for_scan()
+            ahead, side = c * vx + s * vy, c * vy - s * vx
             moved = (ahead * (when - start), side * (when - start))
             self.pass_on(m, straighten(m.ranges, m.angle_min, m.angle_increment, ups, turns, moved).tolist(), first)
 
@@ -925,6 +944,17 @@ def self_test():
         for i in range(300):
             slow.update(i * 0.13, seen(0.3, 0.2, 0.4), -math.pi, step, 0.4 + math.radians(drift) * 0.13 * i, 0.0)
         assert abs(math.degrees(slow.yaw - 0.4)) < 1.0, (drift, math.degrees(slow.yaw))
+
+    # standing still, but it thinks a scan takes longer than it does. The scan may not start to flip
+    for wrong in 1.0, 1.5, 2.0:
+        still, level, spots = Position(), np.tile([0, 0, 1.0], (n, 1)), []
+        for i in range(120):
+            when = 0.13 * wrong * np.arange(n - 1, -1, -1) / n
+            vx, vy = still.speed_for_scan()
+            r = straighten(seen(0.3, 0.2, 0), -math.pi, step, level, np.zeros(n), (vx * when, vy * when))
+            still.update(i * 0.13, r, -math.pi, step, 0.0, 0.0)
+            spots.append((still.x, still.y))
+        assert np.ptp(spots[40:], axis=0).max() < 0.03, wrong
 
     # the gyro was gone while someone turned it
     def odd(x, y, yaw):                     # a room with a cupboard, so every way looks different
